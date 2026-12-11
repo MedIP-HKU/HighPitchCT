@@ -16,21 +16,8 @@ from types import SimpleNamespace
 import numpy as np
 
 
-def _require_cupy():
-    import cupy
-
-    return cupy
-
-
-def _ensure_gpu_array(arr, dtype):
-    backend = _require_cupy()
-    if isinstance(arr, backend.ndarray):
-        return arr.astype(dtype, copy=False)
-    return backend.asarray(arr, dtype=dtype)
-
-
 def _interp_detector_along_v_oob(v_axis, values, query, col_idx, oob_zero: bool = True):
-    backend = _require_cupy()
+    import cupy as backend
     dtype = values.dtype
     v_axis_gpu = backend.asarray(v_axis, dtype=dtype)
     values_gpu = backend.asarray(values, dtype=dtype)
@@ -212,7 +199,7 @@ def rebin_v7_hayes(args, proj_helic, use_cos_tau: bool = True, use_boundary_clam
     z_resampled_host = np.arange(nz_rebinned, dtype=np.float32) * dv_rebinned_host + z0_host
     z_resampled = cp.asarray(z_resampled_host, dtype=dtype)
 
-    proj_helic_gpu = _ensure_gpu_array(proj_helic, dtype=dtype)
+    proj_helic_gpu = cp.asarray(proj_helic, dtype=dtype)
     proj_rebinned = cp.zeros((rotview, nu, nz_rebinned), dtype=dtype)
     half = as_f32(0.5)
     u_offsets = (cp.arange(nu, dtype=dtype) - as_f32(nu) * half + half) * du

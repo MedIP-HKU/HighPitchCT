@@ -1,7 +1,8 @@
 """JSONL manifest utilities and multi-slice PyTorch datasets for Stages A, B, C, and volume inference."""
 from __future__ import annotations
 
-from collections import Counter, OrderedDict
+from collections import Counter
+from functools import lru_cache
 import json
 from pathlib import Path
 from typing import Callable
@@ -81,6 +82,17 @@ def open_array(path: str | Path) -> np.ndarray:
     if path.suffix.lower() != ".npy":
         raise ValueError(f"Expected .npy array path, got: {path}")
     return np.load(path, mmap_mode="r")
+
+
+class _ArrayCache:
+    """Bounded NumPy mmap cache; Windows workers each start with an empty cache."""
+
+    def __init__(self, size: int):
+        self.size = max(0, int(size))
+        self.load = lru_cache(maxsize=self.size)(open_array)
+
+    def __reduce__(self):
+        return type(self), (self.size,)
 
 
 def _normalize_pitch_token(raw: str | float | int) -> float:
@@ -210,9 +222,7 @@ class SinoPair5SliceDataset(Dataset):
         self.y_paths: list[Path] = []
         self.k = int(k)
         self.half = self.k // 2
-        self.array_cache_size = max(0, int(array_cache_size))
-        self.input_cache: OrderedDict[int, np.ndarray] = OrderedDict()
-        self.target_cache: OrderedDict[int, np.ndarray] = OrderedDict()
+        self.arrays = _ArrayCache(2 * array_cache_size)
         self.zmajor: dict[int, bool] = {}
         self.bounds: dict[int, tuple[int, int]] = {}
         self.index: list[tuple[int, int]] = []
@@ -242,18 +252,6 @@ class SinoPair5SliceDataset(Dataset):
     def __len__(self) -> int:
         return len(self.index)
 
-    def _cached(self, cache: OrderedDict[int, np.ndarray], idx: int, path: Path) -> np.ndarray:
-        if idx in cache:
-            cache.move_to_end(idx)
-            return cache[idx]
-        arr = open_array(path)
-        if self.array_cache_size == 0:
-            return arr
-        cache[idx] = arr
-        while len(cache) > self.array_cache_size:
-            cache.popitem(last=False)
-        return arr
-
     def _stack(self, arr: np.ndarray, idx: int, z: int) -> np.ndarray:
         start, stop = self.bounds[idx]
         hi = max(start, stop - 1)
@@ -266,8 +264,8 @@ class SinoPair5SliceDataset(Dataset):
 
     def __getitem__(self, item: int) -> dict:
         idx, z = self.index[item]
-        x = self._stack(self._cached(self.input_cache, idx, self.x_paths[idx]), idx, z)
-        y = self._stack(self._cached(self.target_cache, idx, self.y_paths[idx]), idx, z)
+        x = self._stack(self.arrays.load(self.x_paths[idx]), idx, z)
+        y = self._stack(self.arrays.load(self.y_paths[idx]), idx, z)
         return {
             "input": torch.from_numpy(x),
             "target": torch.from_numpy(y),
@@ -297,9 +295,7 @@ class ImagePairDataset(Dataset):
         self.y_paths: list[Path] = []
         self.hu_scale = float(hu_scale)
         self.multi_slice_k = int(multi_slice_k)
-        self.array_cache_size = max(0, int(array_cache_size))
-        self.input_cache: OrderedDict[int, np.ndarray] = OrderedDict()
-        self.target_cache: OrderedDict[int, np.ndarray] = OrderedDict()
+        self.arrays = _ArrayCache(2 * array_cache_size)
         self.index: list[tuple[int, int]] = []
 
         for idx, record in enumerate(records):
@@ -322,23 +318,11 @@ class ImagePairDataset(Dataset):
     def __len__(self) -> int:
         return len(self.index)
 
-    def _vol(self, cache: OrderedDict[int, np.ndarray], idx: int, path: Path) -> np.ndarray:
-        if idx in cache:
-            cache.move_to_end(idx)
-            return cache[idx]
-        arr = open_array(path)
-        if self.array_cache_size == 0:
-            return arr
-        cache[idx] = arr
-        while len(cache) > self.array_cache_size:
-            cache.popitem(last=False)
-        return arr
-
     def __getitem__(self, item: int) -> dict:
         idx, z = self.index[item]
         radius = self.multi_slice_k // 2
-        x_vol = self._vol(self.input_cache, idx, self.x_paths[idx])
-        y_vol = self._vol(self.target_cache, idx, self.y_paths[idx])
+        x_vol = self.arrays.load(self.x_paths[idx])
+        y_vol = self.arrays.load(self.y_paths[idx])
         nz = int(x_vol.shape[0])
         zs = [min(max(z + off, 0), nz - 1) for off in range(-radius, radius + 1)]
         x = np.stack([np.asarray(x_vol[zz], dtype=np.float32) for zz in zs], axis=0) / self.hu_scale
@@ -373,8 +357,7 @@ class JointJsonl5SliceDataset(Dataset):
         self.k = int(multi_slice_k)
         self.half = self.k // 2
         self.hu_scale = float(hu_scale)
-        self.array_cache_size = max(0, int(array_cache_size))
-        self.array_cache: OrderedDict[tuple[int, str], np.ndarray] = OrderedDict()
+        self.arrays = _ArrayCache(array_cache_size)
         self.meta: dict[int, dict] = {}
         self.index: list[tuple[int, int, int]] = []
 
@@ -446,19 +429,6 @@ class JointJsonl5SliceDataset(Dataset):
     def __len__(self) -> int:
         return len(self.index)
 
-    def _array(self, pair_idx: int, name: str, path: Path) -> np.ndarray:
-        key = (pair_idx, name)
-        if key in self.array_cache:
-            self.array_cache.move_to_end(key)
-            return self.array_cache[key]
-        arr = open_array(path)
-        if self.array_cache_size == 0:
-            return arr
-        self.array_cache[key] = arr
-        while len(self.array_cache) > self.array_cache_size:
-            self.array_cache.popitem(last=False)
-        return arr
-
     def _sino_stack(self, arr: np.ndarray, pair_idx: int, sample_or_z: int, z: int) -> np.ndarray:
         meta = self.meta[pair_idx]
         if meta["ms5"]:
@@ -482,10 +452,10 @@ class JointJsonl5SliceDataset(Dataset):
         pair_idx, sample_or_z, z = self.index[item]
         pair = self.pairs[pair_idx]
         meta = self.meta[pair_idx]
-        sx = self._array(pair_idx, "sino_x", meta["sino_x_path"])
-        sy = self._array(pair_idx, "sino_y", meta["sino_y_path"])
-        ix = self._array(pair_idx, "img_x", meta["img_x_path"])
-        iy = self._array(pair_idx, "img_y", meta["img_y_path"])
+        sx = self.arrays.load(meta["sino_x_path"])
+        sy = self.arrays.load(meta["sino_y_path"])
+        ix = self.arrays.load(meta["img_x_path"])
+        iy = self.arrays.load(meta["img_y_path"])
         return {
             "sino_input": torch.from_numpy(self._sino_stack(sx, pair_idx, sample_or_z, z)),
             "sino_target": torch.from_numpy(self._sino_stack(sy, pair_idx, sample_or_z, z)),
@@ -506,8 +476,7 @@ class VolumeInputDataset(Dataset):
         self.stage = cfg.stage
         self.multi_slice_k = int(cfg.multi_slice_k)
         self.hu_scale = float(cfg.hu_scale)
-        self.cache_size = max(0, int(cache_size))
-        self.cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self.arrays = _ArrayCache(cache_size)
         self.paths: dict[str, Path] = {}
         self.shapes: dict[str, list[int]] = {}
         self.sino_zmajor = True
@@ -569,23 +538,12 @@ class VolumeInputDataset(Dataset):
     def __len__(self) -> int:
         return self.stop - self.start
 
-    def _array(self, name: str) -> np.ndarray:
-        if name in self.cache:
-            self.cache.move_to_end(name)
-            return self.cache[name]
-        arr = open_array(self.paths[name])
-        if self.cache_size:
-            self.cache[name] = arr
-            while len(self.cache) > self.cache_size:
-                self.cache.popitem(last=False)
-        return arr
-
     def __getitem__(self, index: int) -> dict:
         z = self.start + index
         radius = self.multi_slice_k // 2
         result = {"case": self.case, "z": z, "pair_id": f"{self.case}::{self.pitch}"}
         for name in self.paths:
-            arr = self._array(name)
+            arr = self.arrays.load(self.paths[name])
             if name == "image" and self.stage == "B":
                 lo, hi = 0, self.nz
             elif name == "image" and self.stage == "C":

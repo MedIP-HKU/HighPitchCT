@@ -43,7 +43,8 @@ Each scan writes `rebinned_sinogram.npy`, `weighted_sinogram.npy` in `[view,u,z]
 `input_hu.npy` in `[z,y,x]`, `input_reprojection.npy` in `[z,view,u]`, physical
 `z_positions_mm.npy`, geometric `has_data.npy`, and a train/infer-compatible
 `manifest.jsonl`. `preparation.json` marks successful completion and records
-the config, projection algorithm, geometry and SHA256 hashes. A failed run has
+the config, input paths, projection algorithm and geometry, without scanning
+input or output files for content hashes. A failed run has
 no completion receipt; choose a fresh output directory before retrying.
 
 An optional `reference` block processes low-pitch measurements using the same

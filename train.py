@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
-import os
 from pathlib import Path
 import random
 import time
@@ -19,7 +18,9 @@ import numpy as np
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
+from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
 
+from highpitch.config import read_config
 from highpitch.dataset import (
     IMAGE_INPUT_FIELDS,
     IMAGE_TARGET_FIELDS,
@@ -103,7 +104,7 @@ PATH_KEYS = {
 
 def load_config(path: str | Path) -> argparse.Namespace:
     path = Path(path).resolve()
-    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    raw = read_config(path, path_keys=PATH_KEYS)
     stage = raw.get("stage")
     if stage not in {"A", "B", "C"}:
         raise ValueError("stage must be 'A', 'B', or 'C'")
@@ -129,31 +130,6 @@ def load_config(path: str | Path) -> argparse.Namespace:
     if missing:
         raise ValueError(f"Missing required config keys: {sorted(missing)}")
 
-    allowed = (
-        set(DEFAULTS)
-        | required
-        | {
-            "stage",
-            "description",
-            "manifest",
-            "sino_manifest",
-            "image_manifest",
-            "sino_init",
-            "image_init",
-            "residual",
-            "grad_weight",
-            "residual_sino",
-            "residual_image",
-            "sino_weight",
-            "sino_grad_weight",
-            "image_weight",
-            "image_loss_channels",
-        }
-    )
-    unknown = raw.keys() - allowed
-    if unknown:
-        raise ValueError(f"Unknown config keys: {sorted(unknown)}")
-
     cfg = dict(DEFAULTS, **raw)
     if cfg["acquisition"] not in {"RDC", "ITF"}:
         raise ValueError("acquisition must be 'RDC' or 'ITF'")
@@ -176,15 +152,6 @@ def load_config(path: str | Path) -> argparse.Namespace:
     if stage == "C" and cfg["image_loss_channels"] not in {"center", "all"}:
         raise ValueError("image_loss_channels must be 'center' or 'all'")
 
-    for key, value in list(cfg.items()):
-        if isinstance(value, str):
-            expanded = os.path.expandvars(value)
-            if "${" in expanded or "%HPCT_" in expanded:
-                raise ValueError(f"Unresolved environment variable in {key}: {value}")
-            cfg[key] = expanded
-            if key in PATH_KEYS and expanded:
-                p = Path(expanded).expanduser()
-                cfg[key] = p if p.is_absolute() else (path.parent / p).resolve()
     cfg["config_source"] = str(path)
     return argparse.Namespace(**cfg)
 
@@ -281,21 +248,25 @@ def check_manifest(cfg: argparse.Namespace) -> dict:
 
 
 def make_scheduler(optimizer: torch.optim.Optimizer, epochs: int, warmup_epochs: int, lr: float, lr_min: float):
-    t_cosine = max(epochs - warmup_epochs, 1)
+    cosine = CosineAnnealingLR(optimizer, T_max=max(epochs - warmup_epochs, 1), eta_min=lr_min)
+    if not warmup_epochs:
+        return cosine
+    warmup = LinearLR(optimizer, start_factor=1 / warmup_epochs, total_iters=max(warmup_epochs - 1, 1))
+    return SequentialLR(optimizer, [warmup, cosine], milestones=[warmup_epochs])
 
-    def schedule(base_lr):
-        min_ratio = lr_min / base_lr
 
-        def lr_lambda(ep: int) -> float:
-            if ep < warmup_epochs:
-                return (ep + 1) / max(warmup_epochs, 1)
-            t = (ep - warmup_epochs) / t_cosine
-            cosine = 0.5 * (1.0 + np.cos(np.pi * min(max(t, 0.0), 1.0)))
-            return min_ratio + (1.0 - min_ratio) * cosine
-
-        return lr_lambda
-
-    return torch.optim.lr_scheduler.LambdaLR(optimizer, [schedule(g["lr"]) for g in optimizer.param_groups])
+def restore_scheduler(scheduler, state: dict, warmup_epochs: int) -> None:
+    if "lr_lambdas" not in state:
+        scheduler.load_state_dict(state)
+        return
+    # Previous checkpoints used LambdaLR; transfer their epoch to the native scheduler.
+    epoch = state["last_epoch"]
+    if isinstance(scheduler, SequentialLR):
+        scheduler.last_epoch = epoch
+        phase = int(epoch >= warmup_epochs)
+        scheduler._schedulers[phase].step(epoch - warmup_epochs if phase else epoch)
+    else:
+        scheduler.step(epoch)
 
 
 def _ssim2d_global(pred: np.ndarray, target: np.ndarray, data_range: float) -> float:
@@ -541,7 +512,7 @@ def train(cfg: argparse.Namespace):
         if "optimizer" in resume:
             optimizer.load_state_dict(resume["optimizer"])
         if "scheduler" in resume:
-            scheduler.load_state_dict(resume["scheduler"])
+            restore_scheduler(scheduler, resume["scheduler"], cfg.warmup_epochs)
         start_epoch = int(resume.get("epoch", 0)) + 1
         best = float(resume.get("best_metric", float("inf")))
         stale = int(resume.get("stale_epochs", 0))

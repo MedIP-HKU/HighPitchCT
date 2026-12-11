@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 import os
@@ -18,6 +19,7 @@ from torch.utils.data import DataLoader
 
 import evaluate
 import infer
+import prepare
 import train
 from highpitch.dataset import (
     ImagePairDataset, JointJsonl5SliceDataset, SinoPair5SliceDataset,
@@ -58,10 +60,11 @@ class RegressionTests(unittest.TestCase):
         row = {k: v.replace(str(root), "/remote") if isinstance(v, str) else v for k, v in rows[0].items()}
         ds = JointJsonl5SliceDataset(pair_sino_image_records([row], [row]),
                                     mapper=make_path_mapper([f"/remote={root}"]))
+        expected = ds[0]["sino_input"]  # Warm the mmap cache before Windows worker spawning.
         loader = DataLoader(ds, batch_size=1, num_workers=1, multiprocessing_context="spawn")
         batches = list(loader)
         self.assertEqual([int(b["z"][0]) for b in batches], [1, 2])
-        torch.testing.assert_close(batches[0]["sino_input"][0], ds[0]["sino_input"])
+        torch.testing.assert_close(batches[0]["sino_input"][0], expected)
 
     def test_layout_and_aliases_mapping_across_stages(self):
         root, manifest, rows = self.fixture()
@@ -204,6 +207,45 @@ class RegressionTests(unittest.TestCase):
             opt.step()
             scheduler.step()
         np.testing.assert_allclose(scheduler.get_last_lr(), [1e-6, 1e-6], rtol=1e-12)
+
+    def test_scheduler_resume_preserves_warmup_and_cosine(self):
+        def make(legacy=False):
+            opt = torch.optim.Adam([dict(params=[nn.Parameter(torch.ones(()))], lr=lr)
+                                    for lr in (1e-4, 1e-5)])
+            if legacy:
+                def scale(epoch, base):
+                    if epoch < 3:
+                        return (epoch + 1) / 3
+                    return 1e-6/base + (1-1e-6/base)*.5*(1+np.cos(np.pi*(epoch-3)/7))
+                return opt, torch.optim.lr_scheduler.LambdaLR(opt, [lambda ep, base=g["lr"]: scale(ep, base)
+                                                                   for g in opt.param_groups])
+            return opt, train.make_scheduler(opt, epochs=10, warmup_epochs=3, lr=1e-4, lr_min=1e-6)
+
+        for legacy in (False, True):
+            for completed_epochs in (1, 3, 6):
+                original, schedule = make(legacy)
+                for _ in range(completed_epochs):
+                    original.step(); schedule.step()
+                opt_state, sched_state = copy.deepcopy(original.state_dict()), copy.deepcopy(schedule.state_dict())
+                resumed, continued = make()
+                resumed.load_state_dict(opt_state)
+                train.restore_scheduler(continued, sched_state, warmup_epochs=3)
+                for _ in range(completed_epochs, 10):
+                    original.step(); schedule.step()
+                    resumed.step(); continued.step()
+                    np.testing.assert_allclose(continued.get_last_lr(), schedule.get_last_lr(), rtol=1e-12)
+
+    def test_config_paths_are_shared_across_train_infer_and_prepare(self):
+        root, _, _ = self.fixture()
+        config = make_train_config(root, "B", root / "manifest.jsonl")
+        raw = json.loads(config.read_text())
+        raw["out_dir"] = "${HPCT_CONFIG_TEST}/training"
+        config.write_text(json.dumps(raw))
+        with patch.dict(os.environ, HPCT_CONFIG_TEST="results"):
+            self.assertEqual(train.load_config(config).out_dir, root / "results/training")
+            config.write_text(json.dumps(dict(manifest="manifest.jsonl", out_dir="${HPCT_CONFIG_TEST}/inference")))
+            self.assertEqual(infer.load_inference_config(config).out_dir, root / "results/inference")
+            self.assertEqual(prepare.resolve(root, "${HPCT_CONFIG_TEST}/projections.npy"), root / "results/projections.npy")
 
     def test_evaluation_intersection_masks_and_duplicate_filters(self):
         root, manifest, rows = self.fixture()

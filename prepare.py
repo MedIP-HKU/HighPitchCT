@@ -6,33 +6,19 @@ All paths in a JSON config are relative to that config. See docs/preparation.md.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import torch
 
+from highpitch.config import read_config, resolve_path as resolve
 from highpitch.fbp import build_fbp, build_projector, load_geometry
 from highpitch.rebin import (
     rebin_v7_hayes, compute_illumination, compute_fan_delta,
     apply_step5_zeroing, apply_wesarg_parker,
 )
-
-
-def resolve(base: Path, value: str) -> Path:
-    p = Path(os.path.expandvars(value)).expanduser()
-    return (base / p).resolve() if not p.is_absolute() else p.resolve()
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def read_projection(spec: dict, base: Path) -> np.ndarray:
@@ -184,14 +170,14 @@ def prepare_scan(spec: dict, base: Path, out: Path, bundle: Path, *, device: tor
                                               mu_water=mu_water, batch_size=batch_size)
     source = resolve(base, spec["projections"]["path"])
     return dict(image=str(image), reprojection=str(reprojection), measured_sinogram=str(out / "weighted_sinogram.npy"),
-                z=z, has_data=has_data, receipt=dict(input_sha256=sha256(source),
+                z=z, has_data=has_data, receipt=dict(input_path=str(source),
                 boundary_extrapolation=spec["boundary_extrapolation"], short_scan_weighting=spec["short_scan_weighting"],
                 weighting_scale_per_z=scales.tolist(), source_shape=source_shape))
 
 
 def prepare(config_path: str | Path) -> dict:
     config_path = Path(config_path).resolve()
-    cfg = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    cfg = read_config(config_path)
     base = config_path.parent
     if cfg["acquisition"] not in {"RDC", "ITF"} or not np.isfinite(cfg["pitch"]) or cfg["pitch"] <= 0:
         raise ValueError("Specify acquisition RDC/ITF and positive dimensionless scanner pitch")
@@ -241,14 +227,10 @@ def prepare(config_path: str | Path) -> dict:
         if mask.dtype != np.bool_ or mask.shape != np.load(primary["image"], mmap_mode="r").shape:
             raise ValueError("mask_npy must be a boolean reference-grid [Z,Y,X] mask")
         record["mask_npy"] = str(mask_path)
-    receipt = dict(complete=True, geometry_sha256=sha256(bundle), projection_algorithm=algorithm,
-                   mu_water=mu_water, config=cfg, config_sha256=sha256(config_path), sources=receipts,
-                   arrays={p.name:dict(sha256=sha256(p), shape=list(np.load(p, mmap_mode="r").shape))
-                           for p in out.glob("*.npy")})
+    receipt = dict(complete=True, geometry_bundle=str(bundle), projection_algorithm=algorithm,
+                   mu_water=mu_water, config=cfg, sources=receipts)
     (out / "preparation.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
-    manifest_tmp = out / "manifest.jsonl.tmp"
-    manifest_tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
-    manifest_tmp.replace(out / "manifest.jsonl")
+    (out / "manifest.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
     return record
 
 

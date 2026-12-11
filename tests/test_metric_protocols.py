@@ -99,16 +99,19 @@ class MetricProtocolTests(unittest.TestCase):
         mask=np.ones(target.shape,bool)
         for i,(a,b) in enumerate([(1.,3.),(2.,5.),(3.,4.)]):
             shared=dict(case=str(i),pitch=3.2,acquisition="RDC",ssim_window_size=11,
-                        support_signature=evaluate.support_signature(target,mask,[0]))
+                        reference_path=f"/data/{i}/target.npy",mask_path=f"/data/{i}/mask.npy",slice_indices=[0])
             ours["cases"].append(dict(shared,**evaluate.evaluate_volume(target+a,target,mask=mask)))
             baseline["cases"].append(dict(shared,**evaluate.evaluate_volume(target+b,target,mask=mask)))
         report=evaluate.paired_tests(ours,baseline)
         expected=ttest_rel([1.,2.,3.],[3.,5.,4.])
         self.assertAlmostEqual(report["metrics"]["mae_hu"]["p"],expected.pvalue)
         self.assertEqual(report["metrics"]["mae_hu"]["n"],3)
-        bad=copy.deepcopy(baseline);bad["cases"][0]["support_signature"]="other mask"
-        with self.assertRaisesRegex(ValueError,"support_signature"):
+        bad=copy.deepcopy(baseline);bad["cases"][0]["mask_path"]="other_mask.npy"
+        with self.assertRaisesRegex(ValueError,"mask_path"):
             evaluate.paired_tests(ours,bad)
+        changed_slices=copy.deepcopy(baseline);changed_slices["cases"][0]["slice_indices"]=[1]
+        with self.assertRaisesRegex(ValueError,"slice_indices"):
+            evaluate.paired_tests(ours,changed_slices)
         old=copy.deepcopy(baseline)
         old["cases"][0].update(protocol_version="legacy-v1",ssim_definition="global_bbox8")
         with self.assertRaisesRegex(ValueError,"protocol_version"):

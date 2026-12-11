@@ -96,7 +96,7 @@ The configuration template uses illustrative synthetic dimensions; replace them 
 
 ### 2. Training (Stages A, B, and C)
 
-The RDC/ITF pitch 3.2 templates in `configs/` use `AdamW`, `batch_size=4`, `100` epochs, `3`-epoch linear warm-up + cosine annealing to $10^{-6}$, base LR $10^{-4}$ for Stages A/B and $10^{-5}$ for Stage C. To use pitch 2.4 or 4.8, update `pitch`, manifest paths, A/B initialization checkpoint paths, and output directories together.
+The RDC/ITF pitch 3.2 templates in `configs/` use `AdamW`, `batch_size=4`, `100` epochs, `3`-epoch linear warm-up + cosine annealing to $10^{-6}$, base LR $10^{-4}$ for Stages A/B and $10^{-5}$ for Stage C. Scheduling uses PyTorch `LinearLR`, `CosineAnnealingLR` and `SequentialLR`. To use pitch 2.4 or 4.8, update `pitch`, manifest paths, A/B initialization checkpoint paths, and output directories together.
 
 ```bash
 export HPCT_DATA_ROOT=/path/to/data

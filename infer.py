@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -17,6 +16,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from highpitch.config import read_config
 from highpitch.dataset import VolumeInputDataset, filter_records, make_path_mapper, read_jsonl
 from highpitch.dual_domain import Reconstructor
 from highpitch.fbp import geometry_bundle_for_pair, make_fbp_getter
@@ -24,8 +24,6 @@ from highpitch.fbp import geometry_bundle_for_pair, make_fbp_getter
 
 def load_inference_config(path: str | Path) -> SimpleNamespace:
     path = Path(path).resolve()
-    raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    required = {"manifest", "out_dir"}
     defaults = {
         "checkpoint": None,
         "sino_checkpoint": None,
@@ -41,14 +39,9 @@ def load_inference_config(path: str | Path) -> SimpleNamespace:
         "geometry_bundle": None,
         "geometry_bundle_template": None,
     }
-    missing = required - raw.keys()
-    if missing:
-        raise ValueError(f"Missing inference config keys: {sorted(missing)}")
-    unknown = raw.keys() - (required | defaults.keys())
-    if unknown:
-        raise ValueError(f"Unknown inference config keys: {sorted(unknown)}")
-
-    cfg = dict(defaults, **raw)
+    cfg = read_config(path, defaults=defaults, path_keys=(
+        "checkpoint", "sino_checkpoint", "image_checkpoint", "manifest", "out_dir", "geometry_bundle",
+    ))
     if cfg["splits"] is not None and (
         not isinstance(cfg["splits"], list)
         or not cfg["splits"]
@@ -56,16 +49,6 @@ def load_inference_config(path: str | Path) -> SimpleNamespace:
     ):
         raise ValueError("splits must be null or a nonempty list of split names")
 
-    for key in ("checkpoint", "sino_checkpoint", "image_checkpoint", "manifest", "out_dir", "geometry_bundle", "geometry_bundle_template"):
-        if cfg[key] is None:
-            continue
-        value = os.path.expandvars(str(cfg[key]))
-        if "${" in value or "%HPCT_" in value:
-            raise ValueError(f"Unresolved environment variable in {key}: {cfg[key]}")
-        cfg[key] = value
-        if key != "geometry_bundle_template":
-            p = Path(value).expanduser()
-            cfg[key] = p.resolve() if p.is_absolute() else (path.parent / p).resolve()
     return SimpleNamespace(**cfg)
 
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -265,16 +264,15 @@ def evaluate_cohort(
             pass
         slice_indices = np.flatnonzero(selected).tolist()
 
-        mask = None
         if mask_root is not None:
             mask_path = mask_root / f"{case}.npy"
             if not mask_path.is_file():
                 raise FileNotFoundError(f"Missing requested ROI mask for case={case}: {mask_path}")
-            mask = open_array(mask_path)
         elif row.get("mask_npy"):
-            mask = open_array(mapper(row["mask_npy"]))
-        if mask is None:
+            mask_path = mapper(row["mask_npy"])
+        else:
             raise ValueError("Manuscript evaluation requires a frozen reference body mask")
+        mask = open_array(mask_path)
         if mask.dtype != np.bool_:
             raise ValueError("Reference body mask must have boolean dtype")
 
@@ -292,7 +290,8 @@ def evaluate_cohort(
             "pitch": record_pitch(row) if any(row.get(k) is not None for k in ("pitch", "pitch_key", "pkey")) else None,
             "acquisition": protocol,
             "slice_indices": slice_indices,
-            "support_signature": support_signature(target, mask, slice_indices),
+            "reference_path": str(target_path.resolve()),
+            "mask_path": str(mask_path.resolve()),
             "ssim_window_size": window_size,
             **metrics,
         })
@@ -321,16 +320,6 @@ def evaluate_cohort(
     return summary
 
 
-def support_signature(target, mask, indices) -> str:
-    """Bind paired results to exactly the same reference, mask and retained z."""
-    digest = hashlib.sha256()
-    digest.update(str((target.shape,mask.shape,indices)).encode())
-    for z in indices:
-        digest.update(np.ascontiguousarray(target[z],dtype=np.float32).tobytes())
-        digest.update(np.ascontiguousarray(mask[z] if mask.ndim == 3 else mask,dtype=bool).tobytes())
-    return digest.hexdigest()
-
-
 def paired_tests(ours: dict, baseline: dict) -> dict:
     """Two-sided patient-paired t-tests from unrounded case metrics (alpha=.05)."""
     from scipy.stats import ttest_rel
@@ -350,7 +339,7 @@ def paired_tests(ours: dict, baseline: dict) -> dict:
     if len({(r["pitch"],r["acquisition"]) for r in a.values()}) != 1:
         raise ValueError("Paired tests must select one acquisition/pitch condition")
     for key in keys:
-        for field in ("support_signature", "protocol_version", "protocol", "mae_psnr_patient_aggregation", "ssim_definition", "ssim_protocol", "ssim_window_size", "psnr_peak_hu", "psnr_peak_source"):
+        for field in ("reference_path", "mask_path", "slice_indices", "protocol_version", "protocol", "mae_psnr_patient_aggregation", "ssim_definition", "ssim_protocol", "ssim_window_size", "psnr_peak_hu", "psnr_peak_source"):
             if field not in a[key] or a[key][field] != b[key].get(field):
                 raise ValueError(f"Mismatched comparison {field} for {key}")
     results = {}
