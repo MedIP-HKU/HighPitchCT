@@ -1,0 +1,21 @@
+{
+  "case": "case_001",
+  "split": "test",
+  "acquisition": "RDC",
+  "pitch": 3.2,
+  "out_dir": "../runs/prepared",
+  "geometry_bundle": "${HPCT_DATA_ROOT}/fan_geometry.npz",
+  "device": "cuda:0",
+  "projection_algorithm": "DD",
+  "mu_water": 0.0192,
+  "batch_size": 1,
+  "valid_range": {"start_inclusive": 1, "stop_exclusive": 7},
+  "input": {
+    "projections": {"path": "${HPCT_DATA_ROOT}/flat_helical.npy", "units": "line_integral", "layout": "view_v_u"},
+    "rebin": {"rotview": 32, "nu": 48, "nv": 8, "nz_rebinned": 8, "dsd": 1000.0, "dso": 500.0, "du": 2.0, "dv": 2.0, "dv_rebinned": 1.0, "pitch": 8.0, "z_positions_npy": "${HPCT_DATA_ROOT}/source_z_mm.npy"},
+    "boundary_extrapolation": true,
+    "short_scan_weighting": true,
+    "wesarg_q": 0.1,
+    "flip_sinogram_u": false
+  }
+}

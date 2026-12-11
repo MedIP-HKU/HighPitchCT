@@ -1,0 +1,9 @@
+{
+  "checkpoint": "${HPCT_RUN_ROOT}/rdc_p3p2_stageC/best.pt",
+  "manifest": "${HPCT_DATA_ROOT}/manifests/rdc_p3p2_test.jsonl",
+  "out_dir": "${HPCT_RUN_ROOT}/rdc_p3p2_predictions",
+  "splits": ["test"],
+  "device": "cuda:0",
+  "batch_size": 4,
+  "workers": 0
+}

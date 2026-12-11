@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "highpitch-ct"
+version = "1.0.0"
+description = "Efficient Dual-Domain Deep Learning Framework for High-Pitch CT Reconstruction"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.23", "torch>=2.0", "scipy>=1.9", "scikit-image>=0.20"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["highpitch*"]

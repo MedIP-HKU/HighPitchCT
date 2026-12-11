@@ -1,0 +1,8 @@
+numpy>=1.23
+torch>=2.0
+scipy>=1.9
+scikit-image>=0.20
+
+# Optional GPU dependencies:
+# - cupy-cuda11x>=10.6 (or cupy-cuda12x) for GPU helical SSRB rebinning (`highpitch/rebin.py`)
+# - CTorch for differentiable 2D fan-beam FBP in Stage C (`highpitch/fbp.py`)
