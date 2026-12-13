@@ -174,7 +174,6 @@ To include real CTorch forward/backward validation in a CUDA environment, set `H
 @article{zeng2026highpitch,
   title   = {Efficient Dual-Domain Deep Learning Framework for High-Pitch CT Reconstruction},
   author  = {Zeng, Ziyi and Lee, Hoyeon},
-  journal = {Medical Image Analysis},
   year    = {2026}
 }
 ```
